@@ -1,0 +1,22 @@
+{
+  "appId": "com.saintvalentine.lanternfall",
+  "appName": "Lanternfall",
+  "webDir": "www",
+  "backgroundColor": "#07050b",
+  "ios": {
+    "contentInset": "never",
+    "scrollEnabled": false,
+    "backgroundColor": "#07050b",
+    "preferredContentMode": "mobile"
+  },
+  "android": {
+    "backgroundColor": "#07050b",
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "hidden": false
+    }
+  }
+}
