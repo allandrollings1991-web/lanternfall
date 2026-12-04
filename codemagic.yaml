@@ -1,0 +1,130 @@
+# Cloud build for Lanternfall: no Mac needed.
+# Before the first build, set these up in Codemagic (see README):
+#  1. an App Store Connect API key integration named "Lanternfall key"
+#  2. your bundle id below (must match capacitor.config.json and App Store Connect)
+#  3. APP_STORE_APPLE_ID: the number from App Store Connect > App Information > Apple ID
+workflows:
+  ios-testflight:
+    name: Lanternfall iOS → TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: Lanternfall key
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.saintvalentine.lanternfall
+      vars:
+        APP_STORE_APPLE_ID: 0000000000
+      node: 22
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Install packages
+        script: npm install
+      - name: Make the game offline
+        script: npm run prep
+      - name: Create the iOS project
+        script: npx cap add ios
+      - name: App icon and launch screen
+        script: npx capacitor-assets generate --ios --iconBackgroundColor '#0a0710' --splashBackgroundColor '#07050b'
+      - name: Copy game into the app
+        script: npx cap sync ios
+      - name: iPhone settings
+        script: |
+          # Portrait only, no export-compliance question, full-screen look.
+          P=ios/App/App/Info.plist
+          B=/usr/libexec/PlistBuddy
+          $B -c "Add :ITSAppUsesNonExemptEncryption bool false" $P 2>/dev/null || $B -c "Set :ITSAppUsesNonExemptEncryption false" $P
+          $B -c "Delete :UISupportedInterfaceOrientations" $P 2>/dev/null
+          $B -c "Add :UISupportedInterfaceOrientations array" $P
+          $B -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" $P
+          $B -c "Delete :UISupportedInterfaceOrientations~ipad" $P 2>/dev/null
+          $B -c "Add :UISupportedInterfaceOrientations~ipad array" $P
+          $B -c "Add :UISupportedInterfaceOrientations~ipad:0 string UIInterfaceOrientationPortrait" $P
+          $B -c "Add :UIRequiresFullScreen bool true" $P 2>/dev/null || true
+          $B -c "Add :UIStatusBarHidden bool true" $P 2>/dev/null || $B -c "Set :UIStatusBarHidden true" $P
+          $B -c "Add :UIViewControllerBasedStatusBarAppearance bool false" $P 2>/dev/null || $B -c "Set :UIViewControllerBasedStatusBarAppearance false" $P
+          # iPhone only (no iPad screenshots needed)
+          sed -i '' 's/TARGETED_DEVICE_FAMILY = "1,2";/TARGETED_DEVICE_FAMILY = 1;/g' ios/App/App.xcodeproj/project.pbxproj
+          echo "Info.plist updated"
+      - name: Signing
+        script: xcode-project use-profiles
+      - name: Build number
+        script: |
+          cd ios/App
+          LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" || echo 0)
+          agvtool new-version -all $((LATEST + 1))
+      - name: Build the app
+        script: |
+          if [ -d ios/App/App.xcworkspace ]; then
+            xcode-project build-ipa --workspace "ios/App/App.xcworkspace" --scheme "App"
+          else
+            xcode-project build-ipa --project "ios/App/App.xcodeproj" --scheme "App"
+          fi
+    artifacts:
+      - build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+
+  android-play:
+    name: Lanternfall Android → Google Play
+    instance_type: mac_mini_m2   # free minutes only apply to Mac machines
+    max_build_duration: 60
+    environment:
+      android_signing:
+        - lanternfall_key        # the keystore uploaded in Codemagic > Code signing identities
+      #   - google_play             # add under groups after your first manual upload (see README)
+      node: 22
+      java: 21
+    scripts:
+      - name: Install packages
+        script: npm install
+      - name: Make the game offline
+        script: npm run prep
+      - name: Create the Android project
+        script: npx cap add android
+      - name: App icon and launch screen
+        script: npx capacitor-assets generate --android --iconBackgroundColor '#0a0710' --splashBackgroundColor '#07050b'
+      - name: Copy game into the app
+        script: npx cap sync android
+      - name: Android settings
+        script: |
+          # Portrait only, release signing from Codemagic's keystore, and the version number.
+          set -e
+          M=android/app/src/main/AndroidManifest.xml
+          G=android/app/build.gradle
+          grep -q 'screenOrientation' $M || sed -i.bak 's/<activity/<activity android:screenOrientation="portrait"/' $M
+          VC=${BUILD_NUMBER:-1}
+          sed -i.bak "s/versionCode [0-9]*/versionCode $VC/" $G
+          sed -i.bak 's/versionName "[^"]*"/versionName "1.0.0"/' $G
+          cat >> $G <<'GRADLE'
+
+          // Release signing: Codemagic fills these in from the keystore you uploaded.
+          android {
+              signingConfigs {
+                  release {
+                      if (System.getenv("CM_KEYSTORE_PATH")) {
+                          storeFile = file(System.getenv("CM_KEYSTORE_PATH"))
+                          storePassword = System.getenv("CM_KEYSTORE_PASSWORD")
+                          keyAlias = System.getenv("CM_KEY_ALIAS")
+                          keyPassword = System.getenv("CM_KEY_PASSWORD")
+                      }
+                  }
+              }
+              buildTypes { release { signingConfig = signingConfigs.release } }
+          }
+          GRADLE
+          rm -f $M.bak $G.bak
+          echo "Android settings applied (versionCode $VC)"
+      - name: Build the app bundle
+        script: cd android && ./gradlew bundleRelease
+    artifacts:
+      - android/app/build/outputs/bundle/release/*.aab
+    # publishing:
+    #   google_play:
+    #     credentials: $GCLOUD_SERVICE_ACCOUNT_CREDENTIALS
+    #     track: internal
+    #     submit_as_draft: true
